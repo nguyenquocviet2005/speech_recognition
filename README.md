@@ -1,277 +1,129 @@
-# VietASR Whisper Fine-tuning Project
+# Vietnamese ASR: fine-tuning Whisper-small
 
-A Vietnamese Automatic Speech Recognition (ASR) system built by fine-tuning OpenAI's Whisper model on Vietnamese speech data. This project includes data preprocessing, model training, evaluation, and a real-time Gradio web interface.
+Fine-tunes `openai/whisper-small` for Vietnamese speech recognition on the
+[FPT Open Speech Dataset](https://data.mendeley.com/datasets/k9sxg2twv4/4) (FOSD, about 26k
+utterances). The repo has the data pipeline, training script, evaluation (including robustness
+to noise) and a Gradio demo.
 
-## 🎯 Project Overview
+**Result:** fine-tuning lowers word error rate from **41.7% to 18.7%** on test sentences
+that never appear in the training set. On the full test set it reaches 16.8%. That figure is
+flattered by sentence leakage, explained below.
 
-This project fine-tunes the Whisper-small model specifically for Vietnamese speech recognition, achieving improved performance on Vietnamese audio compared to the base multilingual model. The system includes comprehensive preprocessing, evaluation metrics, and a user-friendly web interface.
+## Results
 
-## 📁 Project Structure
+All numbers come from the same 2,592-utterance test set. It is the project's 80/10/10 split
+with `random_state=42`, rebuilt from the Hugging Face mirror
+[`doof-ferb/fpt_fosd`](https://huggingface.co/datasets/doof-ferb/fpt_fosd).
+WER uses the same text normalization for references and predictions: lowercase, punctuation
+removed. The model was retrained in December 2026 with the recipe below on a Colab L4
+(58 min), because the original checkpoint was lost. The original run logged 18.7% WER at
+step 7000; the retrained step-7000 checkpoint gives 17.5%.
+
+### Clean audio
+
+| Model | WER | 95% CI | WER, test sentence also in train | WER, unseen sentence | CER |
+|---|---|---|---|---|---|
+| `openai/whisper-small` (zero-shot) | 40.6% | 38.4–43.2 | 35.6% | 41.7% | 22.5% |
+| **This project** (fine-tuned, 3 epochs) | **16.8%** | 16.0–17.6 | 8.3% | **18.7%** | 9.0% |
+| `vinai/PhoWhisper-small` (reference) | 4.6% | 4.0–5.2 | 1.7% | 5.2% | 3.0% |
+
+CIs come from bootstrapping over utterances.
+
+**Train/test sentence leakage.** FOSD reads 23% of its sentences more than once, in different
+files. A random split by utterance therefore leaves 18.9% of test sentences (490 / 2,592) with
+an identical sentence in the training set. On those sentences the fine-tuned model's WER drops
+to 8.3%. That points to memorized text, not better recognition. The unseen-sentence column is
+the honest measure. A sentence-disjoint split would remove the leakage.
+
+**PhoWhisper** was fine-tuned from the same base model on 844 h of Vietnamese, about 40 times
+more data. It is a reference point, not a like-for-like baseline. It shows the same seen/unseen
+gap (1.7% vs 5.2%), which suggests FOSD was part of its training data.
+
+### Robustness to noise
+
+White Gaussian noise was added at fixed signal-to-noise ratios. "+ denoise" applies this
+project's preprocessing (`noisereduce` followed by RMS volume normalization) before
+recognition.
+
+| SNR | Whisper-small | Whisper-small + denoise | This project | This project + denoise | PhoWhisper | PhoWhisper + denoise |
+|---|---|---|---|---|---|---|
+| clean | 40.6% | 43.6% | 16.8% | 16.7% | 4.6% | 9.0% |
+| 20 dB | 44.0% | – | – | 19.8% | 7.3% | – |
+| 10 dB | 52.7% | 64.4% | 33.6% | 29.5% | 13.4% | 21.6% |
+| 5 dB | 63.4% | – | – | 39.0% | 20.4% | – |
+| 0 dB | 81.6% | 95.7% | 63.3% | 54.1% | 32.8% | 44.7% |
+
+Denoising **hurts** the two models that never saw it in training: zero-shot Whisper and
+PhoWhisper both get worse at every SNR tested. It **helps** the model trained on denoised audio, by 4 to
+9 points under noise. The gain comes from using the same preprocessing at training and
+inference, not from denoising itself.
+
+Per-run metrics are in [`evaluation/results/`](evaluation/results/).
+
+## Known issues
+
+These were found while re-evaluating and are not yet fixed in the training code:
+
+1. **Sentence leakage between train and test** (see above).
+2. **Preprocessing differs between training and the demo.** Training denoises (stationary) and
+   then normalizes volume. [`app.py`](app.py) normalizes first and then denoises with
+   `stationary=False`.
+3. **Training labels lack the `<|vi|><|transcribe|>` prefix.** The processor is created
+   without a language, while generation forces those tokens. The model still learns, but the
+   decoder prompt differs between training and inference.
+
+## Training setup
+
+From [`finetune_whisper_vietnamese.py`](finetune_whisper_vietnamese.py):
+
+| | |
+|---|---|
+| Base model | `openai/whisper-small` (244M parameters) |
+| Data | FOSD, 80/10/10 random split (`random_state=42`); 20.7k training utterances |
+| Preprocessing | resample to 16 kHz, `noisereduce`, RMS volume normalization, lowercase text without punctuation |
+| Optimizer | AdamW, learning rate 1e-4, 500 warmup steps, linear decay |
+| Batch | 2 per device × 4 gradient accumulation = 8 |
+| Epochs | 3 (7,776 steps), fp16 |
+
+## Repository structure
 
 ```
-VietASR_whisper_finetune/
-├── app.py                              # Gradio web interface for real-time ASR
-├── run_app.sh                          # Script to launch the web app
-├── finetune_whisper_vietnamese.py     # Main training script
-├── finetune_whisper_clean.py          # Clean version of training script
-├── finetune_whisper_vietnamese.ipynb  # Jupyter notebook for training
-├── data_preprocess.py                  # Audio preprocessing utilities
-├── data_preprocess.ipynb              # Data preprocessing notebook
-├── evaluate_model.py                  # Model evaluation script
-├── run_evaluation.sh                  # Script to run evaluation
-├── evaluation_results.txt             # Evaluation metrics results
-├── requirements.txt                   # Python dependencies
-├── test_audio.wav                     # Sample test audio
-├── fpt_train.csv                      # Training dataset metadata
-├── fpt_val.csv                        # Validation dataset metadata
-├── fpt_test.csv                       # Test dataset metadata
-├── whisper-vi-finetuned/              # Fine-tuned model directory
-├── processed_audio/                   # Preprocessed audio files
-└── data/                              # Raw audio data
+├── data_preprocess.py / .ipynb          # audio cleaning, text normalization, train/val/test split
+├── finetune_whisper_vietnamese.py / .ipynb  # training script
+├── finetune_whisper_clean.py            # same training script, refactored into functions
+├── evaluate_model.py                    # original evaluation (loss, WER, CER)
+├── app.py, run_app.sh                   # Gradio demo with microphone input
+└── evaluation/
+    ├── eval_asr.py                      # baselines, WER vs SNR, seen/unseen split
+    ├── colab_train_runner.py            # retraining + evaluation in one Colab run
+    └── results/                         # per-run metrics (JSON)
 ```
 
-## 🚀 Quick Start
-
-### 1. Installation
+## Usage
 
 ```bash
-# Clone or navigate to the project directory
-cd VietASR_whisper_finetune
-
-# Install dependencies
 pip install -r requirements.txt
-```
 
-### 2. Running the Web Interface
+# Data: put FOSD under data/ (mp3/ + transcriptAll.txt), then
+python data_preprocess.py
+python finetune_whisper_vietnamese.py
+python evaluate_model.py
 
-```bash
-# Make the script executable
-chmod +x run_app.sh
-
-# Launch the Gradio app
-./run_app.sh
-```
-
-Or run directly:
-```bash
+# Demo
 python app.py
 ```
 
-### 3. Model Evaluation
+Re-running the evaluation tables (downloads FOSD from the Hugging Face mirror):
 
 ```bash
-# Run evaluation on test set
-chmod +x run_evaluation.sh
-./run_evaluation.sh
+pip install noisereduce jiwer
+hf download doof-ferb/fpt_fosd --repo-type dataset --local-dir evaluation/data/fosd
+python evaluation/eval_asr.py run --model openai/whisper-small --snr clean,20,10,5,0 --prep raw
+python evaluation/eval_asr.py run --model vinai/PhoWhisper-small --snr clean,10,0 --prep project
 ```
 
-Or run directly:
-```bash
-python evaluate_model.py
-```
+## Acknowledgments
 
-## 🔧 Features
-
-### Core Components
-
-- **Fine-tuned Whisper Model**: Whisper-small model fine-tuned on Vietnamese speech data
-- **Audio Preprocessing**: Noise reduction, volume normalization, and resampling
-- **Real-time Interface**: Gradio web app for live speech recognition
-- **Comprehensive Evaluation**: WER, CER, and loss metrics
-
-### Audio Preprocessing Features
-
-- **Noise Reduction**: Background noise removal using noisereduce
-- **Volume Normalization**: Standardized audio volume levels
-- **Resampling**: Automatic resampling to 16kHz for Whisper compatibility
-- **Format Handling**: Support for various audio formats
-
-### Web Interface Features
-
-- **Real-time Transcription**: Live speech-to-text conversion
-- **Microphone Input**: Direct recording from browser microphone
-- **Vietnamese Optimization**: Specialized for Vietnamese language
-- **User-friendly UI**: Clean and intuitive Gradio interface
-
-## 📊 Model Performance
-
-The fine-tuned model shows significant improvements over the base Whisper model for Vietnamese speech:
-
-- **Evaluation Metrics**: Available in `evaluation_results.txt`
-- **Word Error Rate (WER)**: [Check evaluation_results.txt]
-- **Character Error Rate (CER)**: [Check evaluation_results.txt]
-- **Model Loss**: [Check evaluation_results.txt]
-
-## 🔬 Training Process
-
-### Data Preprocessing
-
-1. **Audio Cleaning**: Remove silence, normalize volume
-2. **Format Standardization**: Convert to 16kHz mono WAV
-3. **Noise Reduction**: Apply noise reduction algorithms
-4. **Dataset Splitting**: Train/validation/test split
-
-### Fine-tuning Setup
-
-- **Base Model**: OpenAI Whisper-small
-- **Language**: Vietnamese (vi)
-- **Task**: Transcription
-- **Optimization**: AdamW optimizer with learning rate scheduling
-- **Evaluation**: WER and CER metrics
-
-### Training Configuration
-
-```python
-# Key training parameters
-model_name = "openai/whisper-small"
-language = "vi"
-task = "transcribe"
-batch_size = 16
-learning_rate = 1e-5
-num_epochs = 3
-```
-
-## 📋 Usage Examples
-
-### Using the Web Interface
-
-1. Launch the app: `python app.py`
-2. Open the provided URL in your browser
-3. Click "Record" and speak in Vietnamese
-4. Get real-time transcription results
-
-### Using the Model Programmatically
-
-```python
-from transformers import WhisperProcessor, WhisperForConditionalGeneration
-import torch
-import librosa
-
-# Load model
-model_path = "./whisper-vi-finetuned/checkpoint-7000"
-processor = WhisperProcessor.from_pretrained(model_path)
-model = WhisperForConditionalGeneration.from_pretrained(model_path)
-
-# Load and preprocess audio
-audio, sr = librosa.load("audio_file.wav", sr=16000)
-input_features = processor(audio, sampling_rate=sr, return_tensors="pt").input_features
-
-# Generate transcription
-with torch.no_grad():
-    generated_ids = model.generate(inputs=input_features)
-    transcription = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
-
-print(transcription)
-```
-
-## 🛠️ Development
-
-### Data Preparation
-
-1. Prepare your Vietnamese audio dataset in the required CSV format:
-   ```csv
-   path,transcription
-   audio1.wav,transcription text 1
-   audio2.wav,transcription text 2
-   ```
-
-2. Run preprocessing:
-   ```bash
-   python data_preprocess.py
-   ```
-
-### Training a New Model
-
-1. Prepare your dataset (CSV files with audio paths and transcriptions)
-2. Run the training script:
-   ```bash
-   python finetune_whisper_vietnamese.py
-   ```
-
-3. Monitor training progress and evaluate results
-
-### Evaluation
-
-Run comprehensive evaluation:
-```bash
-python evaluate_model.py
-```
-
-This will generate:
-- Word Error Rate (WER)
-- Character Error Rate (CER)
-- Model loss on test set
-- Detailed evaluation report
-
-## 📝 Requirements
-
-### System Requirements
-
-- Python 3.8+
-- CUDA-capable GPU (recommended for training)
-- 8GB+ RAM
-- 10GB+ storage for model and data
-
-### Python Dependencies
-
-```
-torch
-transformers
-datasets
-accelerate
-jiwer
-pandas
-numpy
-soundfile
-librosa
-noisereduce
-gradio
-psutil
-scikit-learn
-```
-
-## 🔍 Troubleshooting
-
-### Common Issues
-
-1. **CUDA out of memory**: Reduce batch size in training configuration
-2. **Audio format issues**: Ensure audio files are in supported formats (WAV, MP3, etc.)
-3. **Model loading errors**: Check model path and ensure checkpoint exists
-4. **Gradio interface issues**: Verify microphone permissions in browser
-
-### Performance Optimization
-
-- Use GPU for faster inference
-- Adjust batch size based on available memory
-- Consider model quantization for deployment
-- Use appropriate audio preprocessing settings
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
-5. Submit a pull request
-
-## 📄 License
-
-This project uses the Whisper model from OpenAI. Please refer to the original Whisper license for usage terms.
-
-## 🙏 Acknowledgments
-
-- OpenAI for the Whisper model
-- Hugging Face for the Transformers library
-- Gradio team for the web interface framework
-- Vietnamese speech data contributors
-
-## 📞 Support
-
-For issues, questions, or contributions:
-- Create an issue in the repository
-- Check the troubleshooting section
-- Review the evaluation results for model performance metrics
-
----
-
-**Note**: This is a research and educational project. For production use, consider additional testing and validation on your specific use cases. 
+- [Whisper](https://github.com/openai/whisper) (OpenAI) and Hugging Face Transformers.
+- FPT Open Speech Dataset, FPT Corporation (CC BY 4.0).
+- [PhoWhisper](https://huggingface.co/vinai/PhoWhisper-small) (VinAI Research), used as a reference model.

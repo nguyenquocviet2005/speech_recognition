@@ -9,3 +9,6 @@ whisper-vi-finetuned/
 .cache/
 *.arrow
 *.tmp
+
+# Evaluation outputs: per-utterance predictions and downloaded data
+evaluation/results/*.preds.jsonl
