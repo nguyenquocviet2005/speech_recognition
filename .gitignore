@@ -12,3 +12,7 @@ whisper-vi-finetuned/
 
 # Evaluation outputs: per-utterance predictions and downloaded data
 evaluation/results/*.preds.jsonl
+
+# Python bytecode and Gradio runtime files
+__pycache__/
+.gradio/
